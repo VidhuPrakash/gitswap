@@ -7,12 +7,13 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from gitswap import (Abort, build_env, needs_pick, parse_git, ssh_aliases,  # noqa: E402
-                     token_for)
+from gitswap import (Abort, build_env, cmd_add, cmd_ls, cmd_rm, load_profiles,  # noqa: E402
+                     needs_pick, parse_git, save_profiles, ssh_aliases, token_for)
 
 GIT = shutil.which("git", path="/usr/bin:/bin")
 HOSTS = ["github.com-company", "github.com-personal"]
@@ -284,6 +285,65 @@ class Shim(Base):
     def test_stale_pick_prompts_again(self):
         self.run_shim("git", "push", GITSWAP_PICK="999999999:personal")
         self.assertEqual(self.popups(), 1)
+
+
+def account(login, key="/k"):
+    return {"login": login, "key": key, "name": "N", "email": "n@example.com", "signingkey": ""}
+
+
+class Accounts(Base):
+    def setUp(self):
+        super().setUp()
+        self.log = self.tmp / "gh.log"
+        self.state = self.tmp / "active"
+        os.environ.update(GH_LOG=str(self.log), STATE=str(self.state))
+        self.fake("gh", 'echo "$*" >> "$GH_LOG"\ncase "$*" in\n'
+                        '"api user"*) cat "$STATE";;\n'
+                        '"auth login"*) echo "$NEW_LOGIN" > "$STATE";;\nesac')
+        self.fake("ssh", 'echo "Hi $GREETS! You have authenticated." >&2; exit 1')
+        self.fake("ssh-keygen", 'while [ "$1" != "-f" ]; do shift; done; echo k > "$2"; echo p > "$2.pub"')
+
+    def add(self, name, greets, logged_in, was_active):
+        self.state.write_text(was_active)
+        os.environ.update(GREETS=greets, NEW_LOGIN=logged_in)
+        with mock.patch("builtins.input", side_effect=["", "Me", "me@example.com", ""]), \
+                mock.patch("builtins.print"):
+            cmd_add(name)
+
+    def test_add_saves_profile_and_restores_active_account(self):
+        self.add("personal", greets="me", logged_in="me", was_active="boss")
+        saved = load_profiles()["personal"]
+        self.assertEqual(saved["login"], "me")
+        self.assertEqual(saved["key"], str(self.home / ".ssh" / "id_ed25519_gitswap_personal"))
+        self.assertIn("auth switch -h github.com -u boss", self.log.read_text())
+        mode = (self.home / ".config" / "gitswap" / "profiles.json").stat().st_mode
+        self.assertEqual(mode & 0o777, 0o600)
+
+    def test_add_rejects_wrong_greeting(self):
+        with self.assertRaises(Abort):
+            self.add("personal", greets="boss", logged_in="me", was_active="boss")
+        self.assertNotIn("personal", load_profiles())
+        self.assertIn("auth switch -h github.com -u boss", self.log.read_text())
+
+    def test_add_rejects_login_already_used(self):
+        save_profiles({"work": account("me")})
+        with self.assertRaises(Abort):
+            self.add("personal", greets="me", logged_in="me", was_active="me")
+        self.assertNotIn("ssh-key add", self.log.read_text())
+
+    def test_add_rejects_bad_name(self):
+        with self.assertRaises(Abort):
+            cmd_add("../x")
+
+    def test_ls_and_rm(self):
+        save_profiles({"work": account("boss")})
+        with mock.patch("builtins.print") as out:
+            cmd_ls()
+        self.assertIn("boss", str(out.call_args_list))
+        cmd_rm("work")
+        self.assertEqual(load_profiles(), {})
+        with self.assertRaises(Abort):
+            cmd_rm("work")
 
 
 if __name__ == "__main__":

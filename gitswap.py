@@ -196,6 +196,104 @@ def inherited_pick(environ):
     return None
 
 
+def save_profiles(profiles):
+    os.makedirs(config_dir(), mode=0o700, exist_ok=True)
+    path = os.path.join(config_dir(), "profiles.json")
+    with os.fdopen(os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
+        json.dump(profiles, out, indent=2)
+    os.replace(path + ".tmp", path)
+
+
+def gh(*args, capture=True):
+    """Run real gh on its stored accounts, ignoring any token in the environment."""
+    env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    return subprocess.run([real_program("gh"), *args], env=env, text=True, capture_output=capture)
+
+
+def active_login():
+    run = gh("api", "user", "--jq", ".login")
+    return run.stdout.strip() if run.returncode == 0 else ""
+
+
+def ssh_login(key):
+    """GitHub account that this key, and no other, logs in as."""
+    if not os.path.isfile(key):
+        raise Abort(f"SSH key not found: {key}")
+    run = subprocess.run([real_program("ssh"), "-F", "/dev/null", "-i", key,
+                          "-o", "IdentitiesOnly=yes", "-T", "git@github.com"],
+                         capture_output=True, text=True)
+    found = re.search(r"Hi ([^!/]+)!", run.stderr + run.stdout)
+    return found.group(1) if found else None
+
+
+def cmd_add(name):
+    if not re.fullmatch(r"[\w-]+", name):
+        raise Abort("account name may only use letters, digits, - and _")
+    profiles = load_profiles()
+    previous = active_login()
+    print(f"Sign in to the '{name}' account in the browser.\n"
+          "If gh asks to upload an SSH key, choose Skip.")
+    if gh("auth", "login", "-h", "github.com", "-p", "ssh", "--web",
+          "-s", "admin:public_key", capture=False).returncode:
+        raise Abort("GitHub login failed")
+    login = ""
+    try:
+        login = active_login()
+        if not login:
+            raise Abort("could not read the GitHub login")
+        for other, profile in profiles.items():
+            if other != name and profile["login"] == login:
+                raise Abort(f"'{login}' is already the '{other}' account. "
+                            "Sign out in the browser, then try again.")
+        default = os.path.expanduser(f"~/.ssh/id_ed25519_gitswap_{name}")
+        key = os.path.expanduser(input(f"SSH key [{default}]: ").strip() or default)
+        if not os.path.exists(key):
+            os.makedirs(os.path.dirname(key) or ".", mode=0o700, exist_ok=True)
+            if subprocess.run([real_program("ssh-keygen"), "-t", "ed25519", "-f", key]).returncode:
+                raise Abort("could not create the SSH key")
+        if ssh_login(key) != login:
+            added = gh("ssh-key", "add", f"{key}.pub", "--title", f"gitswap-{name}")
+            if added.returncode:
+                raise Abort(f"could not upload the key: {added.stderr.strip()}")
+            greeted = ssh_login(key)
+            if greeted != login:
+                raise Abort(f"the key logs in as {greeted or 'nobody'}, not {login}")
+        profile = {"login": login, "key": key,
+                   "name": input("Commit name: ").strip(),
+                   "email": input("Commit email: ").strip(),
+                   "signingkey": input("Signing key id (blank for none): ").strip()}
+        if not (profile["name"] and profile["email"]):
+            raise Abort("commit name and email are required")
+        save_profiles({**profiles, name: profile})
+        print(f"Saved '{name}' ({login}).")
+    finally:
+        if previous and previous != login:
+            gh("auth", "switch", "-h", "github.com", "-u", previous)
+
+
+def cmd_ls():
+    profiles = load_profiles()
+    if not profiles:
+        print("No accounts. Run: gitswap add <name>")
+    for name, p in profiles.items():
+        print(f"{name}: {p['login']}, {p['email']}, {p['key']}")
+
+
+def cmd_rm(name):
+    profiles = load_profiles()
+    if profiles.pop(name, None) is None:
+        raise Abort(f"no account named {name}")
+    save_profiles(profiles)
+
+
+def run_command(args):
+    commands = {("add", 1): cmd_add, ("ls", 0): cmd_ls, ("rm", 1): cmd_rm}
+    command = commands.get((args[0], len(args) - 1)) if args else None
+    if not command:
+        raise Abort("usage: gitswap add <name> | ls | rm <name> | install | uninstall | doctor")
+    return command(*args[1:]) or 0
+
+
 def run_shim(tool, args):
     """Replace this process with the real program, as the picked account."""
     real = real_program(tool)
@@ -220,7 +318,7 @@ def main(argv):
     try:
         if tool in ("git", "gh"):
             run_shim(tool, argv[1:])
-        raise Abort("usage: gitswap add|ls|rm|install|uninstall|doctor")
+        return run_command(argv[1:])
     except Exception as error:  # anything unexpected must stop the command
         print(f"gitswap: {error}", file=sys.stderr)
         return 1
