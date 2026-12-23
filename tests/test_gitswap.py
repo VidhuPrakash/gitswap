@@ -1,3 +1,4 @@
+import json
 import os
 import shlex
 import shutil
@@ -186,6 +187,103 @@ class Environment(Base):
         os.environ["GH_TOKEN"] = "stale"
         self.fake("gh", 'echo "${GH_TOKEN:-fresh}"')
         self.assertEqual(token_for("someone"), "fresh")
+
+
+class Shim(Base):
+    """Runs gitswap.py the way the installed git and gh links do."""
+
+    def setUp(self):
+        super().setUp()
+        self.logs = self.tmp / "logs"
+        self.logs.mkdir()
+        os.environ.update(LOGS=str(self.logs), DISPLAY=":0", FAKE_PICK="work", FAKE_CODE="0")
+        self.fake("git", 'echo "$*" >> "$LOGS/git.args"; env > "$LOGS/git.env"\n'
+                         'case "$*" in *"config --get"*|*"remote -v"*|*rev-parse*) exit 1;; esac')
+        self.fake_gh("")
+        self.fake("zenity", 'echo "$*" >> "$LOGS/zenity"; echo "$FAKE_PICK"; exit "$FAKE_CODE"')
+        links = self.tmp / "links"
+        links.mkdir()
+        for name in ("git", "gh"):
+            (links / name).symlink_to(ROOT / "gitswap.py")
+        os.environ["PATH"] = f"{links}:{os.environ['PATH']}"
+        self.links = links
+        account = {"login": "boss", "key": self.make_file("id_work"), "name": "Worker",
+                   "email": "w@example.com", "signingkey": ""}
+        self.write_profiles(json.dumps({"work": account, "personal": account}))
+
+    def fake_gh(self, then):
+        self.fake("gh", f'case "$*" in "auth token"*) echo tok; exit;; esac\n{then}')
+
+    def write_profiles(self, text):
+        folder = self.home / ".config" / "gitswap"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "profiles.json").write_text(text)
+
+    def run_shim(self, tool, *args, **env):
+        return subprocess.run([str(self.links / tool), *args], env={**os.environ, **env},
+                              cwd=self.tmp, capture_output=True, text=True)
+
+    def lines(self, name):
+        path = self.logs / name
+        return path.read_text().splitlines() if path.exists() else []
+
+    def popups(self):
+        return len(self.lines("zenity"))
+
+    def seen(self):
+        return dict(line.split("=", 1) for line in self.lines("git.env") if "=" in line)
+
+    def test_prompts_once_and_passes_account(self):
+        r = self.run_shim("git", "push")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.popups(), 1)
+        self.assertEqual(self.seen()["GIT_AUTHOR_EMAIL"], "w@example.com")
+
+    def test_cancel_and_timeout_stop(self):
+        for code in (1, 5):
+            r = self.run_shim("git", "push", FAKE_CODE=str(code))
+            self.assertEqual(r.returncode, 1)
+            self.assertNotIn("push", self.lines("git.args"))
+
+    def test_empty_selection_stops(self):
+        r = self.run_shim("git", "push", FAKE_PICK="")
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("push", self.lines("git.args"))
+
+    def test_no_display_stops(self):
+        r = self.run_shim("git", "push", DISPLAY="", WAYLAND_DISPLAY="")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("gitswap:", r.stderr)
+        self.assertNotIn("push", self.lines("git.args"))
+
+    def test_status_works_without_accounts(self):
+        self.write_profiles("not json")
+        r = self.run_shim("git", "status")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.popups(), 0)
+        self.assertIn("status", self.lines("git.args"))
+
+    def test_broken_profiles_stop_push(self):
+        self.write_profiles("not json")
+        r = self.run_shim("git", "push")
+        self.assertEqual(r.returncode, 1)
+        self.assertTrue(r.stderr.startswith("gitswap:"), r.stderr)
+
+    def test_no_accounts_says_how_to_add(self):
+        self.write_profiles("{}")
+        r = self.run_shim("git", "push")
+        self.assertIn("gitswap add", r.stderr)
+
+    def test_nested_command_reuses_pick(self):
+        self.fake_gh("git push")
+        r = self.run_shim("gh", "pr", "create")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.popups(), 1)
+        self.assertIn("push", self.lines("git.args"))
+
+    def test_stale_pick_prompts_again(self):
+        self.run_shim("git", "push", GITSWAP_PICK="999999999:personal")
+        self.assertEqual(self.popups(), 1)
 
 
 if __name__ == "__main__":

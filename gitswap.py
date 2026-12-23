@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Ask which GitHub account to use before git and gh run."""
+import json
 import os
 import re
 import shlex
 import subprocess
+import sys
 
 PROMPT = {"push", "pull", "fetch", "clone", "ls-remote", "submodule", "commit",
           "merge", "rebase", "cherry-pick", "revert", "tag", "am"}
@@ -136,3 +138,93 @@ def build_env(profile, token, hosts, environ):
         env[f"GIT_CONFIG_VALUE_{n}"] = value
     env["GIT_CONFIG_COUNT"] = str(start + len(config))
     return env
+
+
+def config_dir():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, "gitswap")
+
+
+def load_profiles():
+    path = os.path.join(config_dir(), "profiles.json")
+    try:
+        with open(path) as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        return {}
+    except ValueError:
+        raise Abort(f"cannot read {path}: not valid JSON")
+
+
+def github_hosts():
+    try:
+        with open(os.path.expanduser("~/.ssh/config")) as handle:
+            return ssh_aliases(handle.read())
+    except FileNotFoundError:
+        return []
+
+
+def choose(label, repo, profiles):
+    """Show the popup and return the picked account name."""
+    if not profiles:
+        raise Abort("no accounts, run: gitswap add <name>")
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        raise Abort("no desktop session, cannot ask which account to use")
+    rows = [cell for name, p in profiles.items() for cell in (name, p["login"])]
+    run = subprocess.run(
+        [real_program("zenity"), "--list", f"--title=gitswap: {label}", f"--text={repo}",
+         "--column=Account", "--column=Login", "--print-column=1", "--timeout=60", *rows],
+        capture_output=True, text=True)
+    name = run.stdout.strip()
+    if run.returncode or name not in profiles:
+        raise Abort("no account picked, command not run")
+    return name
+
+
+def inherited_pick(environ):
+    """Account picked by a parent command that is still running."""
+    owner, _, name = environ.get("GITSWAP_PICK", "").partition(":")
+    pid = os.getpid()
+    while name and pid > 1:
+        if str(pid) == owner:
+            return name
+        try:
+            with open(f"/proc/{pid}/status") as handle:
+                pid = next(int(line.split()[1]) for line in handle if line.startswith("PPid:"))
+        except (OSError, StopIteration):
+            break
+    return None
+
+
+def run_shim(tool, args):
+    """Replace this process with the real program, as the picked account."""
+    real = real_program(tool)
+    git = real if tool == "git" else real_program("git")
+    hosts = github_hosts()
+    env = dict(os.environ)
+    label = needs_pick(tool, args, git, hosts)
+    if label:
+        profiles = load_profiles()
+        name = inherited_pick(env)
+        if name not in profiles:
+            globals_ = parse_git(args)[0] if tool == "git" else []
+            top = _output([git, *globals_, "rev-parse", "--show-toplevel"]) or os.getcwd()
+            name = choose(label, os.path.basename(top), profiles)
+        env = build_env(profiles[name], token_for(profiles[name]["login"]), hosts, env)
+        env["GITSWAP_PICK"] = f"{os.getpid()}:{name}"
+    os.execve(real, [real, *args], env)
+
+
+def main(argv):
+    tool = os.path.basename(argv[0])
+    try:
+        if tool in ("git", "gh"):
+            run_shim(tool, argv[1:])
+        raise Abort("usage: gitswap add|ls|rm|install|uninstall|doctor")
+    except Exception as error:  # anything unexpected must stop the command
+        print(f"gitswap: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
