@@ -93,3 +93,46 @@ def needs_pick(tool, args, git, hosts):
     if remotes and not any(github.search(line.split()[1]) for line in remotes):
         return None
     return sub
+
+
+def token_for(login):
+    env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
+    run = subprocess.run([real_program("gh"), "auth", "token", "-h", "github.com", "--user", login],
+                         capture_output=True, text=True, env=env)
+    token = run.stdout.strip()
+    if run.returncode or not token:
+        raise Abort(f"no token for {login}, run: gh auth login")
+    return token
+
+
+def build_env(profile, token, hosts, environ):
+    """Environment that makes git and gh act as one account."""
+    key = os.path.expanduser(profile["key"])
+    if not os.path.isfile(key):
+        # ssh ignores a missing -i file and falls back to the default keys.
+        raise Abort(f"SSH key not found: {key}")
+    env = dict(environ)
+    for who in ("AUTHOR", "COMMITTER"):
+        env[f"GIT_{who}_NAME"] = profile["name"]
+        env[f"GIT_{who}_EMAIL"] = profile["email"]
+    env["GH_TOKEN"] = token
+    env["GIT_SSH_COMMAND"] = shlex.join(
+        ["ssh", "-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes"])
+
+    helper = "credential.https://github.com.helper"
+    config = [(helper, ""), (helper, f"!{shlex.quote(real_program('gh'))} auth git-credential")]
+    if profile.get("signingkey"):
+        config.append(("user.signingkey", profile["signingkey"]))
+    else:
+        config += [("user.signingkey", ""), ("commit.gpgsign", "false"),
+                   ("tag.gpgsign", "false"), ("tag.forceSignAnnotated", "false")]
+    for host in hosts:
+        config += [("url.git@github.com:.insteadOf", f"git@{host}:"),
+                   ("url.git@github.com:.insteadOf", f"{host}:"),
+                   ("url.ssh://git@github.com/.insteadOf", f"ssh://git@{host}/")]
+    start = int(env.get("GIT_CONFIG_COUNT") or 0)
+    for n, (name, value) in enumerate(config, start):
+        env[f"GIT_CONFIG_KEY_{n}"] = name
+        env[f"GIT_CONFIG_VALUE_{n}"] = value
+    env["GIT_CONFIG_COUNT"] = str(start + len(config))
+    return env
