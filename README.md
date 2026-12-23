@@ -47,7 +47,10 @@ Run these in a terminal, from this folder.
 
 ## Limits
 - Programs that call `/usr/bin/git` by full path skip the popup.
-- A `git` typed inside an editor or hook that git itself opened does not ask again. It keeps the picked account.
+- **Hooks and editors opened by git skip gitswap.** A `git` run inside them keeps the picked account and does not ask again, even later (for example in an editor window left open by `git commit`).
+- **A hook on an unlisted command** (such as a `post-checkout` hook that runs `git fetch` on `git switch`) runs with your machine's default account, with no popup.
+- A HTTPS GitHub address with a password in it, or a GitHub entry in `~/.netrc`, stops the command. git would use that login instead of your pick.
+- The popup's `gh` token is visible to hooks and programs that the command starts.
 - A commit followed by a push shows two popups.
 - Your custom SSH settings (proxy, port) are ignored for the popup commands.
 - Without a desktop session (SSH login, cron), those commands fail.

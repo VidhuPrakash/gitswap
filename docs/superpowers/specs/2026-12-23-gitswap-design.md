@@ -36,7 +36,7 @@ One script, copied to `~/.local/bin/gitswap` by `gitswap install`, linked as `gi
    - `gh` and HTTPS remotes: `GH_TOKEN` from `gh auth token --user <login>`. If that fails or is empty, stop the command, or `gh` would use whichever account is active.
 4. Git commands started by that command reuse the pick, so one command means one popup. The stored pick is tied to that command's process and ignored after it ends, so it asks again. Exception: a `git` typed inside an editor or hook that git itself opened goes to real git, keeps the picked account and does not ask.
 
-Popup list: `push`, `pull`, `fetch`, `clone`, `ls-remote`, `submodule`, `commit`, `merge`, `rebase`, `cherry-pick`, `revert`, `tag`, `am`, `remote update|show|prune`, and `gh` commands that talk to GitHub. `gitswap` setup commands and `gh auth` never prompt.
+Popup list: `push`, `pull`, `fetch`, `clone`, `ls-remote`, `submodule`, `commit`, `merge`, `rebase`, `cherry-pick`, `revert`, `tag`, `am`, `subtree`, `fetch-pack`, `send-pack`, `archive --remote`, `remote update|show|prune|add -f|set-head -a`, shell aliases, your own `git-<name>` programs, and `gh` commands that talk to GitHub. `gitswap` setup commands and `gh auth` never prompt.
 
 ## Commands
 - `gitswap add <name>`: browser login through `gh`, make an SSH key if missing, upload it, ask for commit name, email and signing key. `add` and `doctor` check that SSH greets the expected login.
@@ -51,6 +51,8 @@ Profiles live in `~/.config/gitswap/`.
 - Editor auto-fetch will trigger popups. Turn auto-fetch off.
 - Scripts and agents wait while the popup is open. It closes and fails the command after 60 seconds.
 - Without a desktop session (SSH login, cron), listed commands fail with a clear message.
+
+- A hook on a command that is not on the list runs with the default account, with no popup (found in review).
 
 ## Done when
 A test with fake `git`, `gh` and `zenity` shows: listed commands prompt once, others do not, cancel stops the command, and the right key, author and token reach the real program. It also covers: `git -C` and aliases, no fallback to another key, token lookup failure, a profile without a signing key, and a new popup after the first command ends. Then one manual push and PR from each account.

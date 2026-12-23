@@ -9,12 +9,14 @@ import subprocess
 import sys
 
 PROMPT = {"push", "pull", "fetch", "clone", "ls-remote", "submodule", "commit",
-          "merge", "rebase", "cherry-pick", "revert", "tag", "am"}
+          "merge", "rebase", "cherry-pick", "revert", "tag", "am",
+          "subtree", "fetch-pack", "send-pack"}
+MAYBE_NETWORK = {"remote", "archive"}
 REMOTE_NETWORK = {"update", "show", "prune"}
-GLOBAL_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
+GLOBAL_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env",
+                     "--attr-source", "--super-prefix"}
 GH_NO_PROMPT = {"auth", "config", "alias", "completion", "help", "version"}
 OWN_NAMES = ("gitswap", "gitswap.py")
-URL = re.compile(r"://|^[\w.-]+@?[\w.-]+:")
 
 
 class Abort(Exception):
@@ -59,8 +61,54 @@ def _output(cmd):
     return run.stdout.strip() if run.returncode == 0 else ""
 
 
+def split_url(url):
+    """(scheme, userinfo, host) of a git address, or None for names and local paths."""
+    found = (re.match(r"^([a-z][\w+.-]*)://(?:([^/]*)@)?([^/:@]+)", url, re.I)
+             or re.match(r"^()(?:([^/@\s]+)@)?([\w.-]{2,}):(?!//)\S*$", url))
+    if not found:
+        return None
+    return found.group(1).lower(), found.group(2) or "", found.group(3)
+
+
+def github_host(url, hosts):
+    """Host part of url if it leads to GitHub, else None."""
+    parts = split_url(url)
+    if not parts:
+        return None
+    scheme, _, host = parts
+    name = host.lower()
+    if name in ("github.com", "www.github.com", "ssh.github.com") or host in hosts:
+        return host
+    if scheme in ("", "ssh", "git+ssh") and not host.startswith("-") and shutil.which("ssh"):
+        # ssh knows about Include files and wildcard Host entries
+        for line in _output(["ssh", "-G", host]).splitlines():
+            key, _, value = line.partition(" ")
+            if key == "hostname" and value.lower() in ("github.com", "ssh.github.com"):
+                return host
+    return None
+
+
+def check_url_logins(urls):
+    """git prefers these over the picked account, so refuse to run."""
+    web = [split_url(u) for u in urls if u.lower().startswith(("http://", "https://"))]
+    if not web:
+        return
+    if any(":" in user or user.startswith(("gh", "github_pat_")) for _, user, _ in web):
+        raise Abort("a GitHub address contains a password or token, remove it (git remote set-url)")
+    try:
+        with open(os.path.expanduser("~/.netrc"), errors="replace") as handle:
+            text = handle.read()
+    except OSError:
+        return
+    if re.search(r"machine\s+(www\.)?github\.com\b|^\s*default\b", text, re.I | re.M):
+        raise Abort("~/.netrc has a GitHub login that would be used instead, remove it")
+
+
 def needs_pick(tool, args, git, hosts):
-    """Label for the popup, or None to run the command untouched."""
+    """Label for the popup, or None to run the command untouched.
+
+    GitHub host names found in addresses are added to hosts, for rewriting.
+    """
     if tool == "gh":
         words = [a for a in args if not a.startswith("-")]
         if not words or words[0] in GH_NO_PROMPT or {"--help", "--version"} & set(args):
@@ -71,32 +119,68 @@ def needs_pick(tool, args, git, hosts):
     if sub is None:
         return None
     for _ in range(10):
-        if sub in PROMPT or sub == "remote":
+        if sub in PROMPT or sub in MAYBE_NETWORK:
             break
         value = _output([git, *globals_, "config", "--get", f"alias.{sub}"])
         if not value:
-            return None
+            # a git-<name> program of your own can push or fetch
+            return sub if shutil.which(f"git-{sub}") else None
         if value.startswith("!"):
             return sub  # a shell alias can do anything, so always ask
         extra, sub, tail = parse_git(shlex.split(value))
         globals_, rest = globals_ + extra, tail + rest
         if sub is None:
             return None
+    flags = {a for a in rest if a.startswith("-")}
+    words = [a for a in rest if not a.startswith("-")]
     if sub == "remote":
-        action = next((a for a in rest if not a.startswith("-")), None)
-        if action not in REMOTE_NETWORK:
+        action = words[0] if words else None
+        if not (action in REMOTE_NETWORK
+                or (action == "add" and flags & {"-f", "--fetch"})
+                or (action == "set-head" and flags & {"-a", "--auto"})):
+            return None
+    elif sub == "archive":
+        if not any(a.startswith("--remote") for a in rest):
             return None
     elif sub not in PROMPT:
         return None
 
-    github = re.compile(r"(^|[@/])(%s)([:/]|$)" % "|".join(map(re.escape, ["github.com", *hosts])))
-    if any(github.search(a) for a in rest):
-        return sub
-    if sub == "clone":
-        return None if any(URL.search(a) for a in rest) else sub
-    remotes = _output([git, *globals_, "remote", "-v"]).splitlines()
-    if remotes and not any(github.search(line.split()[1]) for line in remotes):
-        return None
+    def expand(url):
+        """Apply the user's own url.insteadOf shorthands."""
+        return _output([git, *globals_, "ls-remote", "--get-url", url]) or url
+
+    def github(urls):
+        found = {u: github_host(u, hosts) for u in urls}
+        hosts.extend(h for h in set(found.values()) if h and h != "github.com" and h not in hosts)
+        return [u for u, host in found.items() if host]
+
+    remotes = {}
+    for line in _output([git, *globals_, "remote", "-v"]).splitlines():
+        remotes.setdefault(line.split()[0], []).append(line.split()[1])
+
+    given = [a.removeprefix("--remote=") for a in rest]
+    given = [expand(a) for a in given if not a.startswith("-") and split_url(a)]
+    targets = github(given)
+    if not targets:
+        if sub == "clone":
+            if given:
+                return None
+        else:
+            named = [a.removeprefix("--remote=") for a in rest]
+            named = [a for a in named if a in remotes]
+            if not named or flags & {"--all", "--multiple"}:
+                named = list(remotes)
+            urls = [url for name in named for url in remotes[name]]
+            if sub in ("fetch", "pull", "submodule"):
+                top = _output([git, *globals_, "rev-parse", "--show-toplevel"])
+                if top:
+                    listed = _output([git, "config", "--file", os.path.join(top, ".gitmodules"),
+                                      "--get-regexp", r"\.url$"])
+                    urls += [line.split(None, 1)[1] for line in listed.splitlines()]
+            targets = github(urls)
+            if urls and not targets:
+                return None
+    check_url_logins(targets)
     return sub
 
 
@@ -113,8 +197,8 @@ def token_for(login):
 def build_env(profile, token, hosts, environ):
     """Environment that makes git and gh act as one account."""
     key = os.path.expanduser(profile["key"])
-    if not os.path.isfile(key):
-        # ssh ignores a missing -i file and falls back to the default keys.
+    if not (os.path.isabs(key) and os.path.isfile(key)):
+        # A relative path would be looked up from git's folder, and ssh ignores a missing -i file and falls back to the default keys.
         raise Abort(f"SSH key not found: {key}")
     env = dict(environ)
     for who in ("AUTHOR", "COMMITTER"):
@@ -134,7 +218,9 @@ def build_env(profile, token, hosts, environ):
     for host in hosts:
         config += [("url.git@github.com:.insteadOf", f"git@{host}:"),
                    ("url.git@github.com:.insteadOf", f"{host}:"),
-                   ("url.ssh://git@github.com/.insteadOf", f"ssh://git@{host}/")]
+                   ("url.ssh://git@github.com/.insteadOf", f"ssh://git@{host}/"),
+                   ("url.ssh://git@github.com/.insteadOf", f"ssh://{host}/"),
+                   ("url.https://github.com/.insteadOf", f"https://{host}/")]
     start = int(env.get("GIT_CONFIG_COUNT") or 0)
     for n, (name, value) in enumerate(config, start):
         env[f"GIT_CONFIG_KEY_{n}"] = name
@@ -161,9 +247,9 @@ def load_profiles():
 
 def github_hosts():
     try:
-        with open(os.path.expanduser("~/.ssh/config")) as handle:
+        with open(os.path.expanduser("~/.ssh/config"), errors="replace") as handle:
             return ssh_aliases(handle.read())
-    except FileNotFoundError:
+    except OSError:
         return []
 
 
@@ -249,7 +335,8 @@ def cmd_add(name):
                 raise Abort(f"'{login}' is already the '{other}' account. "
                             "Sign out in the browser, then try again.")
         default = os.path.expanduser(f"~/.ssh/id_ed25519_gitswap_{name}")
-        key = os.path.expanduser(input(f"SSH key [{default}]: ").strip() or default)
+        key = input(f"SSH key [{default}]: ").strip() or default
+        key = os.path.abspath(os.path.expanduser(key))
         if not os.path.exists(key):
             os.makedirs(os.path.dirname(key) or ".", mode=0o700, exist_ok=True)
             if subprocess.run([real_program("ssh-keygen"), "-t", "ed25519", "-f", key]).returncode:

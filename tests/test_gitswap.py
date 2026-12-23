@@ -55,6 +55,9 @@ class Decide(Base):
         super().setUp()
         self.repo = self.tmp / "repo"
         subprocess.run([GIT, "init", "-q", str(self.repo)], check=True)
+        # real ssh -G would read the user's own config, so fake it
+        self.fake("ssh", 'case "$2" in work-*) echo "hostname github.com";; '
+                         '*) echo "hostname $2";; esac')
 
     def pick(self, args):
         return needs_pick("git", ["-C", str(self.repo), *args], GIT, HOSTS)
@@ -109,6 +112,75 @@ class Decide(Base):
         self.assertEqual(ssh_aliases(text), ["github.com-company"])
 
 
+    # cases found by the final review
+
+    def test_every_form_of_github_address_prompts(self):
+        for url in ("git@GitHub.com:o/r.git", "https://GitHub.com/o/r.git",
+                    "ssh://git@ssh.github.com:443/o/r.git", "https://www.github.com/o/r.git",
+                    "work-laptop:o/r.git"):
+            subprocess.run([GIT, "-C", str(self.repo), "remote", "remove", "origin"],
+                           capture_output=True)
+            self.remote(url)
+            self.assertEqual(self.pick(["fetch"]), "fetch", url)
+
+    def test_found_hosts_are_reported_for_rewriting(self):
+        self.remote("work-laptop:o/r.git")
+        hosts = list(HOSTS)
+        needs_pick("git", ["-C", str(self.repo), "fetch"], GIT, hosts)
+        self.assertIn("work-laptop", hosts)
+
+    def test_clone_shorthand_is_expanded(self):
+        self.config("url.https://github.com/.insteadOf", "gh:")
+        self.assertEqual(self.pick(["clone", "gh:o/r"]), "clone")
+
+    def test_more_network_commands(self):
+        self.remote("git@github.com:o/r.git")
+        for args in (["subtree", "push", "--prefix=d", "origin", "st"], ["fetch-pack", "x"],
+                     ["send-pack", "x"], ["archive", "--remote=origin", "HEAD"],
+                     ["remote", "add", "-f", "u", "git@github.com:o/u.git"],
+                     ["remote", "set-head", "origin", "-a"],
+                     ["--attr-source", "HEAD", "fetch", "origin"]):
+            self.assertIsNotNone(self.pick(args), args)
+        for args in (["archive", "HEAD"], ["remote", "add", "u", "git@github.com:o/u.git"],
+                     ["remote", "set-head", "origin", "main"]):
+            self.assertIsNone(self.pick(args), args)
+
+    def test_external_git_command_prompts(self):
+        self.fake("git-deploy", "exit 0")
+        self.assertEqual(self.pick(["deploy"]), "deploy")
+
+    def test_github_submodule_in_gitlab_repo(self):
+        self.remote("git@gitlab.com:o/r.git")
+        (self.repo / ".gitmodules").write_text(
+            '[submodule "s"]\n\tpath = s\n\turl = git@github.com:o/s.git\n')
+        for args in (["submodule", "update", "--remote"], ["fetch", "--recurse-submodules=yes"]):
+            self.assertIsNotNone(self.pick(args), args)
+
+    def test_named_non_github_remote_passes(self):
+        self.remote("git@github.com:o/r.git")
+        subprocess.run([GIT, "-C", str(self.repo), "remote", "add", "lab",
+                        "git@gitlab.com:o/r.git"], check=True)
+        self.assertIsNone(self.pick(["push", "lab", "HEAD"]))
+        for args in (["push"], ["push", "origin", "HEAD"], ["fetch", "--all"],
+                     ["push", "-o", "lab", "origin"]):
+            self.assertIsNotNone(self.pick(args), args)
+
+    def test_password_in_url_stops(self):
+        self.remote("https://someone:secret@github.com/o/r.git")
+        with self.assertRaises(Abort):
+            self.pick(["push"])
+        self.assertIsNone(self.pick(["status"]))
+
+    def test_netrc_login_stops_https_only(self):
+        (self.home / ".netrc").write_text("machine github.com login x password y\n")
+        self.remote("https://github.com/o/r.git")
+        with self.assertRaises(Abort):
+            self.pick(["push"])
+        subprocess.run([GIT, "-C", str(self.repo), "remote", "set-url", "origin",
+                        "git@github.com:o/r.git"], check=True)
+        self.assertEqual(self.pick(["push"]), "push")
+
+
 class Environment(Base):
     def setUp(self):
         super().setUp()
@@ -151,6 +223,19 @@ class Environment(Base):
             self.assertIn("git@github.com", out)
             self.assertNotIn("-company", out)
             self.assertNotIn("-personal", out)
+
+    def test_relative_key_stops(self):
+        self.make_file("relkey")
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, ROOT)
+        with self.assertRaises(Abort):
+            self.env(key="relkey")
+
+    def test_variant_addresses_rewritten_to_github(self):
+        env = build_env(self.profile, "tok", ["www.github.com", "GitHub.com"], self.base)
+        for url in ("https://www.github.com/o/r.git", "https://GitHub.com/o/r.git"):
+            self.assertEqual(self.git(env, "ls-remote", "--get-url", url),
+                             "https://github.com/o/r.git")
 
     def test_signing_key_is_the_accounts(self):
         self.global_config("user.signingkey", "OTHER")
@@ -209,12 +294,15 @@ class Shim(Base):
             (links / name).symlink_to(ROOT / "gitswap.py")
         os.environ["PATH"] = f"{links}:{os.environ['PATH']}"
         self.links = links
-        account = {"login": "boss", "key": self.make_file("id_work"), "name": "Worker",
-                   "email": "w@example.com", "signingkey": ""}
-        self.write_profiles(json.dumps({"work": account, "personal": account}))
+        self.keys = {name: self.make_file(f"id_{name}") for name in ("work", "personal")}
+        self.write_profiles(json.dumps({
+            "work": {"login": "boss", "key": self.keys["work"], "name": "Worker",
+                     "email": "w@example.com", "signingkey": ""},
+            "personal": {"login": "me", "key": self.keys["personal"], "name": "Me",
+                         "email": "me@example.com", "signingkey": ""}}))
 
     def fake_gh(self, then):
-        self.fake("gh", f'case "$*" in "auth token"*) echo tok; exit;; esac\n{then}')
+        self.fake("gh", f'case "$*" in "auth token"*) echo "tok-$6"; exit;; esac\n{then}')
 
     def write_profiles(self, text):
         folder = self.home / ".config" / "gitswap"
@@ -240,6 +328,21 @@ class Shim(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.popups(), 1)
         self.assertEqual(self.seen()["GIT_AUTHOR_EMAIL"], "w@example.com")
+
+    def test_picked_account_reaches_real_program(self):
+        for pick, login, email in (("work", "boss", "w@example.com"),
+                                   ("personal", "me", "me@example.com")):
+            self.run_shim("git", "push", FAKE_PICK=pick)
+            seen = self.seen()
+            self.assertEqual(seen["GH_TOKEN"], f"tok-{login}")
+            self.assertEqual(seen["GIT_AUTHOR_EMAIL"], email)
+            self.assertIn(self.keys[pick], seen["GIT_SSH_COMMAND"])
+
+    def test_bad_ssh_config_does_not_break_git(self):
+        (self.home / ".ssh").mkdir()
+        (self.home / ".ssh" / "config").write_bytes(b"# \xff\xfe\n")
+        r = self.run_shim("git", "status")
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_cancel_and_timeout_stop(self):
         for code in (1, 5):
@@ -319,6 +422,16 @@ class Accounts(Base):
         self.assertIn("auth switch -h github.com -u boss", self.log.read_text())
         mode = (self.home / ".config" / "gitswap" / "profiles.json").stat().st_mode
         self.assertEqual(mode & 0o777, 0o600)
+
+    def test_add_stores_absolute_key_path(self):
+        os.chdir(self.tmp)
+        self.addCleanup(os.chdir, ROOT)
+        self.state.write_text("boss")
+        os.environ.update(GREETS="me", NEW_LOGIN="me")
+        with mock.patch("builtins.input", side_effect=["relkey", "Me", "me@example.com", ""]), \
+                mock.patch("builtins.print"):
+            cmd_add("personal")
+        self.assertEqual(load_profiles()["personal"]["key"], os.path.realpath(self.tmp / "relkey"))
 
     def test_add_rejects_wrong_greeting(self):
         with self.assertRaises(Abort):
