@@ -12,8 +12,9 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from gitswap import (Abort, build_env, cmd_add, cmd_ls, cmd_rm, load_profiles,  # noqa: E402
-                     needs_pick, parse_git, save_profiles, ssh_aliases, token_for)
+from gitswap import (Abort, build_env, cmd_add, cmd_doctor, cmd_install, cmd_ls,  # noqa: E402
+                     cmd_rm, cmd_uninstall, load_profiles, needs_pick, parse_git,
+                     real_program, save_profiles, ssh_aliases, token_for)
 
 GIT = shutil.which("git", path="/usr/bin:/bin")
 HOSTS = ["github.com-company", "github.com-personal"]
@@ -344,6 +345,74 @@ class Accounts(Base):
         self.assertEqual(load_profiles(), {})
         with self.assertRaises(Abort):
             cmd_rm("work")
+
+
+class Install(Base):
+    def setUp(self):
+        super().setUp()
+        self.bin = self.home / ".local" / "bin"
+        self.bin.mkdir(parents=True)
+        self.fake("zenity", "exit 0")
+        self.fake("gh", "echo tok")
+        printed = mock.patch("builtins.print")
+        self.printed = printed.start()
+        self.addCleanup(printed.stop)
+
+    def one_account(self):
+        save_profiles({"work": account("boss", self.make_file("id_work"))})
+
+    def greets(self, who):
+        self.fake("ssh", f'echo "Hi {who}! You have authenticated." >&2; exit 1')
+
+    def test_install_needs_an_account(self):
+        with self.assertRaises(Abort):
+            cmd_install()
+        self.assertFalse((self.bin / "git").exists())
+
+    def test_install_and_uninstall(self):
+        self.one_account()
+        cmd_install()
+        cmd_install()  # running it again updates, does not fail
+        self.assertFalse((self.bin / "gitswap").is_symlink())
+        for name in ("git", "gh"):
+            self.assertEqual((self.bin / name).resolve(), (self.bin / "gitswap").resolve())
+        cmd_uninstall()
+        for name in ("gitswap", "git", "gh"):
+            self.assertFalse(os.path.lexists(self.bin / name), name)
+
+    def test_project_copy_does_not_mistake_installed_links_for_real_git(self):
+        self.one_account()
+        cmd_install()
+        os.environ["PATH"] = f"{self.bin}:/usr/bin:/bin"
+        self.assertEqual(real_program("git"), "/usr/bin/git")
+
+    def test_install_keeps_foreign_file(self):
+        (self.bin / "gh").write_text("mine")
+        self.one_account()
+        with self.assertRaises(Abort):
+            cmd_install()
+        self.assertEqual((self.bin / "gh").read_text(), "mine")
+        self.assertFalse((self.bin / "git").exists())
+
+    def test_uninstall_keeps_foreign_file(self):
+        (self.bin / "gh").write_text("mine")
+        cmd_uninstall()
+        self.assertEqual((self.bin / "gh").read_text(), "mine")
+
+    def test_doctor_passes_when_all_is_well(self):
+        self.one_account()
+        cmd_install()
+        self.greets("boss")
+        os.environ["PATH"] = f"{self.bin}:{os.environ['PATH']}"
+        self.assertEqual(cmd_doctor(), 0, self.printed.call_args_list)
+
+    def test_doctor_fails_on_wrong_greeting(self):
+        self.one_account()
+        cmd_install()
+        self.greets("other")
+        os.environ["PATH"] = f"{self.bin}:{os.environ['PATH']}"
+        self.assertEqual(cmd_doctor(), 1)
+        self.assertIn("FAIL work: SSH", str(self.printed.call_args_list))
 
 
 if __name__ == "__main__":

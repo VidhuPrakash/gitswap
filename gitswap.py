@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 
@@ -12,6 +13,7 @@ PROMPT = {"push", "pull", "fetch", "clone", "ls-remote", "submodule", "commit",
 REMOTE_NETWORK = {"update", "show", "prune"}
 GLOBAL_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
 GH_NO_PROMPT = {"auth", "config", "alias", "completion", "help", "version"}
+OWN_NAMES = ("gitswap", "gitswap.py")
 URL = re.compile(r"://|^[\w.-]+@?[\w.-]+:")
 
 
@@ -20,10 +22,11 @@ class Abort(Exception):
 
 
 def real_program(name):
-    me = os.path.realpath(__file__)
     for folder in os.environ.get("PATH", "").split(os.pathsep):
         path = os.path.join(folder or ".", name)
-        if os.path.isfile(path) and os.access(path, os.X_OK) and os.path.realpath(path) != me:
+        # Skip gitswap itself, whether this copy or the installed one.
+        target = os.path.basename(os.path.realpath(path))
+        if os.path.isfile(path) and os.access(path, os.X_OK) and target not in OWN_NAMES:
             return path
     raise Abort(f"{name} not found on PATH")
 
@@ -286,8 +289,87 @@ def cmd_rm(name):
     save_profiles(profiles)
 
 
+def installed():
+    """Paths that install creates: the copy and the two links to it."""
+    folder = os.path.expanduser("~/.local/bin")
+    return [os.path.join(folder, name) for name in ("gitswap", "git", "gh")]
+
+
+def is_ours(path, copy):
+    if os.path.islink(path):
+        return os.readlink(path) == copy
+    if path != copy or not os.path.isfile(path):
+        return False
+    with open(path, errors="replace") as handle:
+        return __doc__ in handle.read(500)
+
+
+def cmd_install():
+    if not load_profiles():
+        raise Abort("add an account first: gitswap add <name>")
+    copy, *links = installed()
+    for path in (copy, *links):
+        if os.path.lexists(path) and not is_ours(path, copy):
+            raise Abort(f"{path} already exists and is not from gitswap")
+    os.makedirs(os.path.dirname(copy), exist_ok=True)
+    if os.path.realpath(__file__) != os.path.realpath(copy):
+        shutil.copyfile(__file__, copy)
+    os.chmod(copy, 0o755)
+    for link in links:
+        if not os.path.lexists(link):
+            os.symlink(copy, link)
+    print("Installed. Check with: gitswap doctor")
+
+
+def cmd_uninstall():
+    copy, *links = installed()
+    for path in (*links, copy):
+        if os.path.lexists(path) and is_ours(path, copy):
+            os.remove(path)
+            print(f"Removed {path}")
+
+
+def cmd_doctor():
+    failed = False
+
+    def check(ok, text):
+        nonlocal failed
+        failed = failed or not ok
+        print(("OK   " if ok else "FAIL ") + text)
+
+    copy = installed()[0]
+    check(bool(shutil.which("zenity")), "zenity found")
+    for tool in ("git", "gh"):
+        found = shutil.which(tool)
+        check(bool(found) and os.path.realpath(found) == os.path.realpath(copy),
+              f"{tool} goes through gitswap (found: {found})")
+    desktop = _output(["systemctl", "--user", "show-environment"]) if shutil.which("systemctl") else ""
+    for line in desktop.splitlines():
+        folders = line[5:].split(":") if line.startswith("PATH=") else []
+        if "/usr/bin" in folders:
+            before = folders[:folders.index("/usr/bin")]
+            check(os.path.dirname(copy) in before, "desktop apps find gitswap before /usr/bin")
+    profiles = load_profiles()
+    check(bool(profiles), "at least one account")
+    for name, p in profiles.items():
+        key = os.path.expanduser(p["key"])
+        if not os.path.isfile(key):
+            check(False, f"{name}: key not found: {key}")
+            continue
+        greeted = ssh_login(key)
+        check(greeted == p["login"], f"{name}: SSH logs in as {greeted}, expected {p['login']}")
+        try:
+            token_for(p["login"])
+            check(True, f"{name}: gh token")
+        except Abort as error:
+            check(False, f"{name}: {error}")
+    return 1 if failed else 0
+
+
 def run_command(args):
-    commands = {("add", 1): cmd_add, ("ls", 0): cmd_ls, ("rm", 1): cmd_rm}
+    commands = {("add", 1): cmd_add, ("ls", 0): cmd_ls, ("rm", 1): cmd_rm,
+                ("install", 0): cmd_install, ("uninstall", 0): cmd_uninstall,
+                ("doctor", 0): cmd_doctor}
     command = commands.get((args[0], len(args) - 1)) if args else None
     if not command:
         raise Abort("usage: gitswap add <name> | ls | rm <name> | install | uninstall | doctor")
