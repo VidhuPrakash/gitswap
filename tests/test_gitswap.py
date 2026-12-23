@@ -161,7 +161,8 @@ class Decide(Base):
         subprocess.run([GIT, "-C", str(self.repo), "remote", "add", "lab",
                         "git@gitlab.com:o/r.git"], check=True)
         self.assertIsNone(self.pick(["push", "lab", "HEAD"]))
-        for args in (["push"], ["push", "origin", "HEAD"], ["fetch", "--all"],
+        for args in (["commit", "-m", "lab"], ["tag", "lab"], ["merge", "lab"],
+                     ["push"], ["push", "origin", "HEAD"], ["fetch", "--all"],
                      ["push", "-o", "lab", "origin"]):
             self.assertIsNotNone(self.pick(args), args)
 
@@ -343,6 +344,17 @@ class Shim(Base):
         (self.home / ".ssh" / "config").write_bytes(b"# \xff\xfe\n")
         r = self.run_shim("git", "status")
         self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_piped_input_reaches_git(self):
+        self.fake("zenity", 'cat >/dev/null; echo "$FAKE_PICK"')
+        self.fake("gh", 'cat >/dev/null; echo tok')
+        self.fake("git", 'case "$*" in *"config --get"*|*"remote -v"*|*rev-parse*) '
+                         'cat >/dev/null; exit 1;; *ls-remote*) exit 1;; esac\n'
+                         'cat > "$LOGS/stdin"')
+        r = subprocess.run([str(self.links / "git"), "commit", "-F", "-"], input="my message\n",
+                           env=dict(os.environ), cwd=self.tmp, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.logs / "stdin").read_text(), "my message\n")
 
     def test_cancel_and_timeout_stop(self):
         for code in (1, 5):

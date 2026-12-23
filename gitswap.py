@@ -12,6 +12,8 @@ PROMPT = {"push", "pull", "fetch", "clone", "ls-remote", "submodule", "commit",
           "merge", "rebase", "cherry-pick", "revert", "tag", "am",
           "subtree", "fetch-pack", "send-pack"}
 MAYBE_NETWORK = {"remote", "archive"}
+# only these take a remote name, so only these can be narrowed to one remote
+TAKES_REMOTE = {"push", "fetch", "pull", "ls-remote", "archive", "remote", "subtree"}
 REMOTE_NETWORK = {"update", "show", "prune"}
 GLOBAL_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env",
                      "--attr-source", "--super-prefix"}
@@ -57,7 +59,7 @@ def ssh_aliases(config_text):
 
 
 def _output(cmd):
-    run = subprocess.run(cmd, capture_output=True, text=True)
+    run = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True)
     return run.stdout.strip() if run.returncode == 0 else ""
 
 
@@ -167,7 +169,7 @@ def needs_pick(tool, args, git, hosts):
                 return None
         else:
             named = [a.removeprefix("--remote=") for a in rest]
-            named = [a for a in named if a in remotes]
+            named = [a for a in named if a in remotes and sub in TAKES_REMOTE]
             if not named or flags & {"--all", "--multiple"}:
                 named = list(remotes)
             urls = [url for name in named for url in remotes[name]]
@@ -187,7 +189,7 @@ def needs_pick(tool, args, git, hosts):
 def token_for(login):
     env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
     run = subprocess.run([real_program("gh"), "auth", "token", "-h", "github.com", "--user", login],
-                         capture_output=True, text=True, env=env)
+                         stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env)
     token = run.stdout.strip()
     if run.returncode or not token:
         raise Abort(f"no token for {login}, run: gh auth login")
@@ -263,7 +265,7 @@ def choose(label, repo, profiles):
     run = subprocess.run(
         [real_program("zenity"), "--list", f"--title=gitswap: {label}", f"--text={repo}",
          "--column=Account", "--column=Login", "--print-column=1", "--timeout=60", *rows],
-        capture_output=True, text=True)
+        stdin=subprocess.DEVNULL, capture_output=True, text=True)
     name = run.stdout.strip()
     if run.returncode or name not in profiles:
         raise Abort("no account picked, command not run")
