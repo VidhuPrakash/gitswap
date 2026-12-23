@@ -1,1 +1,18 @@
 __pycache__/
+*.py[cod]
+
+# local tool state and editor folders
+.superpowers/
+.vscode/
+.idea/
+
+# never commit SSH keys or account settings
+id_ed25519*
+id_rsa*
+*.pem
+*.key
+/work
+/work.pub
+/personal
+/personal.pub
+profiles.json

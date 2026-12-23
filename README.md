@@ -1,10 +1,8 @@
 <p align="center">
-  <img src="docs/logo.svg" alt="GitSwitch logo" width="360">
+  <img src="docs/logo.svg" alt="GitSwap logo" width="300">
 </p>
 
-# GitSwitch
-
-The command is `gitswap`.
+# GitSwap
 
 Use a work and a personal GitHub account on one machine. Each time `git` or `gh` needs an account, a popup asks which one. No more switching by hand.
 
