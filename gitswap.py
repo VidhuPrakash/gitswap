@@ -378,6 +378,30 @@ def cmd_rm(name):
     save_profiles(profiles)
 
 
+def cmd_pin(name=None):
+    git = real_program("git")
+    if name is None:
+        current = pinned_account(git, [])
+        print(f"pinned to '{current}'" if current else "not pinned, will ask")
+        return
+    if name not in load_profiles():
+        raise Abort(f"no account named {name}")
+    run = subprocess.run([git, "config", "--local", "gitswap.account", name],
+                         capture_output=True, text=True)
+    if run.returncode:
+        raise Abort(f"could not pin: {run.stderr.strip()}")
+    print(f"Pinned this project to '{name}'.")
+
+
+def cmd_unpin():
+    run = subprocess.run([real_program("git"), "config", "--local", "--unset", "gitswap.account"],
+                         capture_output=True, text=True)
+    if run.returncode:
+        raise Abort(run.stderr.strip()
+                    or "no pin in this repo's own config (a folder pin lives in ~/.gitconfig)")
+    cmd_pin()  # a folder pin may still apply, so say what happens now
+
+
 def installed():
     """Paths that install creates: the copy and the two links to it."""
     folder = os.path.expanduser("~/.local/bin")
@@ -458,10 +482,12 @@ def cmd_doctor():
 def run_command(args):
     commands = {("add", 1): cmd_add, ("ls", 0): cmd_ls, ("rm", 1): cmd_rm,
                 ("install", 0): cmd_install, ("uninstall", 0): cmd_uninstall,
-                ("doctor", 0): cmd_doctor}
+                ("doctor", 0): cmd_doctor, ("pin", 0): cmd_pin, ("pin", 1): cmd_pin,
+                ("unpin", 0): cmd_unpin}
     command = commands.get((args[0], len(args) - 1)) if args else None
     if not command:
-        raise Abort("usage: gitswap add <name> | ls | rm <name> | install | uninstall | doctor")
+        raise Abort("usage: gitswap add <name> | ls | rm <name> | pin [name] | unpin | "
+                    "install | uninstall | doctor")
     return command(*args[1:]) or 0
 
 

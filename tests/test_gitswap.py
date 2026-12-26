@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from gitswap import (Abort, build_env, cmd_add, cmd_doctor, cmd_install, cmd_ls,  # noqa: E402
-                     cmd_rm, cmd_uninstall, load_profiles, needs_pick, parse_git,
-                     real_program, save_profiles, ssh_aliases, token_for)
+                     cmd_pin, cmd_rm, cmd_uninstall, cmd_unpin, load_profiles, needs_pick,
+                     parse_git, real_program, run_command, save_profiles, ssh_aliases, token_for)
 
 GIT = shutil.which("git", path="/usr/bin:/bin")
 HOSTS = ["github.com-company", "github.com-personal"]
@@ -520,6 +520,53 @@ class Accounts(Base):
         self.assertEqual(load_profiles(), {})
         with self.assertRaises(Abort):
             cmd_rm("work")
+
+
+class Pin(Base):
+    """gitswap pin and unpin, against the real git."""
+
+    def setUp(self):
+        super().setUp()
+        save_profiles({"work": account("boss")})
+        self.repo = self.tmp / "repo"
+        subprocess.run([GIT, "init", "-q", str(self.repo)], check=True)
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, ROOT)
+        printed = mock.patch("builtins.print")
+        self.printed = printed.start()
+        self.addCleanup(printed.stop)
+
+    def pinned(self):
+        return subprocess.run([GIT, "config", "--local", "--get", "gitswap.account"],
+                              capture_output=True, text=True).stdout.strip()
+
+    def test_pin_saves_the_account(self):
+        run_command(["pin", "work"])
+        self.assertEqual(self.pinned(), "work")
+
+    def test_unknown_name_saves_nothing(self):
+        with self.assertRaises(Abort):
+            cmd_pin("wrok")
+        self.assertEqual(self.pinned(), "")
+
+    def test_outside_a_repo_stops(self):
+        os.chdir(self.tmp)
+        with self.assertRaisesRegex(Abort, "git repository"):
+            cmd_pin("work")
+
+    def test_pin_alone_shows_the_pin(self):
+        run_command(["pin"])
+        self.assertIn("not pinned, will ask", str(self.printed.call_args))
+        cmd_pin("work")
+        run_command(["pin"])
+        self.assertIn("'work'", str(self.printed.call_args))
+
+    def test_unpin(self):
+        cmd_pin("work")
+        run_command(["unpin"])
+        self.assertEqual(self.pinned(), "")
+        with self.assertRaisesRegex(Abort, "~/.gitconfig"):
+            cmd_unpin()
 
 
 class Install(Base):
