@@ -106,10 +106,11 @@ def check_url_logins(urls):
         raise Abort("~/.netrc has a GitHub login that would be used instead, remove it")
 
 
-def needs_pick(tool, args, git, hosts):
+def needs_pick(tool, args, git, hosts, options=None):
     """Label for the popup, or None to run the command untouched.
 
     GitHub host names found in addresses are added to hosts, for rewriting.
+    git's global options, including those inside an alias, are added to options.
     """
     if tool == "gh":
         words = [a for a in args if not a.startswith("-")]
@@ -117,7 +118,9 @@ def needs_pick(tool, args, git, hosts):
             return None
         return " ".join(words[:2])
 
-    globals_, sub, rest = parse_git(args)
+    before, sub, rest = parse_git(args)
+    globals_ = [] if options is None else options
+    globals_ += before
     if sub is None:
         return None
     for _ in range(10):
@@ -130,7 +133,8 @@ def needs_pick(tool, args, git, hosts):
         if value.startswith("!"):
             return sub  # a shell alias can do anything, so always ask
         extra, sub, tail = parse_git(shlex.split(value))
-        globals_, rest = globals_ + extra, tail + rest
+        globals_ += extra
+        rest = tail + rest
         if sub is None:
             return None
     flags = {a for a in rest if a.startswith("-")}
@@ -391,6 +395,11 @@ def cmd_pin(name=None):
     if run.returncode:
         raise Abort(f"could not pin: {run.stderr.strip()}")
     print(f"Pinned this project to '{name}'.")
+    urls = [line.split()[1] for line in _output([git, "remote", "-v"]).splitlines()]
+    hosts = github_hosts()
+    if urls and not any(github_host(url, hosts) for url in urls):
+        print("Note: no GitHub remote here, so git commit, push and pull ignore the pin "
+              "until one is added.")
 
 
 def cmd_unpin():
@@ -502,16 +511,16 @@ def run_shim(tool, args):
     git = real if tool == "git" else real_program("git")
     hosts = github_hosts()
     env = dict(os.environ)
-    label = needs_pick(tool, args, git, hosts)
+    options = []  # git's global options, so the pin is read where the command will run
+    label = needs_pick(tool, args, git, hosts, options)
     if label:
         profiles = load_profiles()
         name = inherited_pick(env)
         if name not in profiles:
-            globals_ = parse_git(args)[0] if tool == "git" else []
             # a clone starts another project, so the pin of the folder it runs from does not apply
-            name = "" if label in ("clone", "repo clone") else pinned_account(git, globals_)
+            name = "" if label in ("clone", "repo clone") else pinned_account(git, options)
             if not name:
-                top = _output([git, *globals_, "rev-parse", "--show-toplevel"]) or os.getcwd()
+                top = _output([git, *options, "rev-parse", "--show-toplevel"]) or os.getcwd()
                 name = choose(label, os.path.basename(top), profiles)
             elif name in profiles:
                 print(f"gitswap: using {name} (pinned)", file=sys.stderr)

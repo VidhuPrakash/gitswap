@@ -16,6 +16,7 @@ One machine, two GitHub accounts (work, personal). Switching by hand is tedious 
 
 ## Never
 - Run an action under an account that was not picked or pinned. If no popup can be shown or it is cancelled, the command fails.
+- Store tokens in gitswap's own files. `gh` keeps them.
 
 ## Project pins (added 2026-12-26)
 This reverses the earlier non-goal "No remembering per repo".
@@ -25,8 +26,8 @@ This reverses the earlier non-goal "No remembering per repo".
 - Git's own scoping applies: `includeIf` pins a folder, and a value in global config pins everything.
 - Order: account of the parent command, then the pin, then the popup. `git clone` and `gh repo clone` ignore the pin.
 - A pin naming an unknown account stops the command.
+- A project whose remotes are all outside GitHub is left alone, pinned or not. `gitswap pin` says so.
 - Accepted cost: in a pinned project nothing asks before a script or agent pushes.
-- Store tokens in gitswap's own files. `gh` keeps them.
 
 ## Approaches
 1. Stand-in `git` and `gh` commands on PATH. Reaches anything that looks up `git` on PATH.

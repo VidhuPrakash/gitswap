@@ -444,6 +444,19 @@ class Shim(Base):
         self.assertEqual(self.popups(), 0)
         self.assertIn("GH_TOKEN=tok-me", self.lines("gh.env"))
 
+    def test_pin_inside_a_git_alias_wins(self):
+        (self.tmp / "fake" / "git").unlink()  # real git from here on
+        repo = str(self.tmp / "repo")
+        subprocess.run([GIT, "init", "-q", repo], check=True)
+        for key, value in (("gitswap.account", "personal"),
+                           ("alias.cw", "-c gitswap.account=work commit")):
+            subprocess.run([GIT, "-C", repo, "config", key, value], check=True)
+        r = self.run_shim("git", "-C", repo, "cw", "--allow-empty", "-m", "x")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        author = subprocess.run([GIT, "-C", repo, "log", "-1", "--format=%ae"],
+                                capture_output=True, text=True).stdout.strip()
+        self.assertEqual(author, "w@example.com")
+
     def test_pinned_account_without_token_stops(self):
         self.fake("gh", "exit 1")
         r = self.run_shim("git", "push", FAKE_PIN="personal")
@@ -553,6 +566,19 @@ class Pin(Base):
         os.chdir(self.tmp)
         with self.assertRaisesRegex(Abort, "git repository"):
             cmd_pin("work")
+
+    def test_pin_warns_without_a_github_remote(self):
+        self.fake("ssh", 'echo "hostname $2"')  # real ssh -G would read the user's own config
+        cmd_pin("work")  # no remotes yet: the popup would apply, so no note
+        self.assertNotIn("no GitHub remote", str(self.printed.call_args_list))
+        subprocess.run([GIT, "remote", "add", "origin", "git@gitlab.com:o/r.git"], check=True)
+        cmd_pin("work")
+        self.assertIn("no GitHub remote", str(self.printed.call_args_list))
+        self.assertEqual(self.pinned(), "work")
+        subprocess.run([GIT, "remote", "set-url", "origin", "git@github.com:o/r.git"], check=True)
+        self.printed.reset_mock()
+        cmd_pin("work")
+        self.assertNotIn("no GitHub remote", str(self.printed.call_args_list))
 
     def test_pin_alone_shows_the_pin(self):
         run_command(["pin"])

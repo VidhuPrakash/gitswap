@@ -77,7 +77,7 @@ Use `git` and `gh` as usual. Pick an account in the popup. **Cancel**, or no ans
 | Popup appears for | No popup for |
 |---|---|
 | `push`, `pull`, `fetch`, `clone`, `ls-remote`, `submodule` | `status`, `log`, `diff`, `add`, `switch` and other local commands |
-| `commit`, `merge`, `rebase`, `cherry-pick`, `revert`, `tag`, `am` | Network commands where every remote is outside GitHub |
+| `commit`, `merge`, `rebase`, `cherry-pick`, `revert`, `tag`, `am` | `commit`, `push` and the rest where every remote is outside GitHub |
 | `git remote update`, `show`, `prune` | `gh auth`, `config`, `alias`, `completion`, `help`, `version` |
 | Other `gh` commands, shell aliases and your own `git-<name>` programs | |
 
@@ -92,7 +92,7 @@ gitswap pin        # show the pin
 gitswap unpin      # ask again
 ```
 
-A pinned project never shows the popup. Each command prints `gitswap: using work (pinned)` instead. The pin is saved in the project's `.git/config`, so it is never committed and a fresh clone starts unpinned. `git clone` and `gh repo clone` always ask.
+In a pinned project, commands that would show the popup run as that account and print `gitswap: using work (pinned)`. A project whose remotes are all outside GitHub is left alone, pinned or not. The pin is saved in the project's `.git/config`, so it is never committed and a clone does not carry it. `git clone` and `gh repo clone` ignore the pin and ask.
 
 To pin every project in a folder, add this to `~/.gitconfig`:
 
