@@ -13,6 +13,7 @@ The pick applies to that command only: SSH key, commit name and email, signing k
 - [Setup](#setup)
 - [Daily use](#daily-use)
 - [Pin a project](#pin-a-project)
+  - [Let a coding agent set it up](#let-a-coding-agent-set-it-up)
 - [Commands](#commands)
 - [Troubleshooting](#troubleshooting)
 - [Uninstall](#uninstall)
@@ -109,6 +110,26 @@ and this to `~/.gitconfig-work`:
 ```
 
 `gitswap unpin` does not remove a folder pin.
+
+### Let a coding agent set it up
+[Set up GitSwap](#setup) and add your accounts first. Then open Claude Code, Codex, Cursor or another agent in your project and paste this. Fill in the first line, or leave it so the agent asks you.
+
+```text
+Account for this project: ASK ME
+
+Set up GitSwap so git and gh use the right GitHub account here.
+1. Run `gitswap ls` to list the accounts and `gitswap pin` to see the current pin.
+   If there are no accounts, stop and tell me to run `gitswap add <name>`.
+2. If the first line says ASK ME, ask me which account to use. Do not guess
+   from the folder name, the remotes or the git history.
+3. Run `gitswap pin <account>` inside the project.
+4. Run `gitswap pin` again and show me everything both pin commands printed.
+
+Do not edit project files, commit or push. Do not call /usr/bin/git or change
+~/.config/gitswap to get around the popup.
+```
+
+The pin is stored by git, so nothing needs to go in `CLAUDE.md`, `AGENTS.md` or `package.json`. Check the account name the agent reports: once a project is pinned, nothing asks again.
 
 ## Commands
 | Command | Does |
