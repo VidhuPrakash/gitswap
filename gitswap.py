@@ -465,8 +465,13 @@ def run_command(args):
     return command(*args[1:]) or 0
 
 
+def pinned_account(git, globals_):
+    """Account this project is pinned to in git config, "" if none."""
+    return _output([git, *globals_, "config", "--get", "gitswap.account"])
+
+
 def run_shim(tool, args):
-    """Replace this process with the real program, as the picked account."""
+    """Replace this process with the real program, as the picked or pinned account."""
     real = real_program(tool)
     git = real if tool == "git" else real_program("git")
     hosts = github_hosts()
@@ -477,8 +482,16 @@ def run_shim(tool, args):
         name = inherited_pick(env)
         if name not in profiles:
             globals_ = parse_git(args)[0] if tool == "git" else []
-            top = _output([git, *globals_, "rev-parse", "--show-toplevel"]) or os.getcwd()
-            name = choose(label, os.path.basename(top), profiles)
+            # a clone starts another project, so the pin of the folder it runs from does not apply
+            name = "" if label in ("clone", "repo clone") else pinned_account(git, globals_)
+            if not name:
+                top = _output([git, *globals_, "rev-parse", "--show-toplevel"]) or os.getcwd()
+                name = choose(label, os.path.basename(top), profiles)
+            elif name in profiles:
+                print(f"gitswap: using {name} (pinned)", file=sys.stderr)
+            else:
+                raise Abort(f"this project is pinned to '{name}', which is not an account. "
+                            "Run: gitswap pin <name>")
         env = build_env(profiles[name], token_for(profiles[name]["login"]), hosts, env)
         env["GITSWAP_PICK"] = f"{os.getpid()}:{name}"
     os.execve(real, [real, *args], env)

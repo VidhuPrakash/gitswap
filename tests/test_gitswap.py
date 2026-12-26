@@ -286,7 +286,8 @@ class Shim(Base):
         self.logs.mkdir()
         os.environ.update(LOGS=str(self.logs), DISPLAY=":0", FAKE_PICK="work", FAKE_CODE="0")
         self.fake("git", 'echo "$*" >> "$LOGS/git.args"; env > "$LOGS/git.env"\n'
-                         'case "$*" in *"config --get"*|*"remote -v"*|*rev-parse*) exit 1;; esac')
+                         'case "$*" in *"config --get gitswap.account"*) echo "$FAKE_PIN"; exit;;\n'
+                         '*"config --get"*|*"remote -v"*|*rev-parse*) exit 1;; esac')
         self.fake_gh("")
         self.fake("zenity", 'echo "$*" >> "$LOGS/zenity"; echo "$FAKE_PICK"; exit "$FAKE_CODE"')
         links = self.tmp / "links"
@@ -401,6 +402,55 @@ class Shim(Base):
     def test_stale_pick_prompts_again(self):
         self.run_shim("git", "push", GITSWAP_PICK="999999999:personal")
         self.assertEqual(self.popups(), 1)
+
+    def test_pinned_project_runs_without_popup_or_desktop(self):
+        r = self.run_shim("git", "push", FAKE_PIN="personal", DISPLAY="", WAYLAND_DISPLAY="")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.popups(), 0)
+        self.assertEqual(self.seen()["GH_TOKEN"], "tok-me")
+        self.assertEqual(self.seen()["GIT_AUTHOR_EMAIL"], "me@example.com")
+        self.assertIn(self.keys["personal"], self.seen()["GIT_SSH_COMMAND"])
+        self.assertIn("using personal (pinned)", r.stderr)
+
+    def test_pin_to_unknown_account_stops(self):
+        r = self.run_shim("git", "push", FAKE_PIN="wrok")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("wrok", r.stderr)
+        self.assertEqual(self.popups(), 0)
+        self.assertNotIn("push", self.lines("git.args"))
+
+    def test_empty_pin_asks(self):
+        self.run_shim("git", "push", FAKE_PIN="")
+        self.assertEqual(self.popups(), 1)
+
+    def test_clone_ignores_the_pin(self):
+        self.run_shim("git", "clone", "git@github.com:o/r.git", FAKE_PIN="personal")
+        self.assertEqual(self.popups(), 1)
+        self.run_shim("gh", "repo", "clone", "o/r", FAKE_PIN="personal")
+        self.assertEqual(self.popups(), 2)
+
+    def test_parent_command_pick_beats_pin(self):
+        self.run_shim("git", "push", FAKE_PIN="personal", GITSWAP_PICK=f"{os.getpid()}:work")
+        self.assertEqual(self.seen()["GH_TOKEN"], "tok-boss")
+
+    def test_pin_is_read_from_the_target_repo(self):
+        self.run_shim("git", "-C", "x", "-c", "a=b", "push", FAKE_PIN="personal")
+        self.assertIn("-C x -c a=b config --get gitswap.account", self.lines("git.args"))
+
+    def test_gh_uses_the_folder_pin(self):
+        self.fake_gh('env > "$LOGS/gh.env"')
+        r = self.run_shim("gh", "pr", "list", "-R", "o/r", FAKE_PIN="personal")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.popups(), 0)
+        self.assertIn("GH_TOKEN=tok-me", self.lines("gh.env"))
+
+    def test_pinned_account_without_token_stops(self):
+        self.fake("gh", "exit 1")
+        r = self.run_shim("git", "push", FAKE_PIN="personal")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no token for me", r.stderr)
+        self.assertEqual(self.popups(), 0)
+        self.assertNotIn("push", self.lines("git.args"))
 
 
 def account(login, key="/k"):
