@@ -11,11 +11,21 @@ One machine, two GitHub accounts (work, personal). Switching by hand is tedious 
 - Each account is set up once by logging in.
 
 ## Non-goals
-- No remembering per repo, no global switch.
+- No remembering a popup answer, no switch command for the whole machine.
 - GitHub.com only. Linux desktop only.
 
 ## Never
-- Run an action under an account that was not picked. If no popup can be shown or it is cancelled, the command fails.
+- Run an action under an account that was not picked or pinned. If no popup can be shown or it is cancelled, the command fails.
+
+## Project pins (added 2026-12-26)
+This reverses the earlier non-goal "No remembering per repo".
+
+- A project pinned to an account runs as it with no popup, and says so on stderr. An unpinned project asks.
+- The pin is `gitswap.account` in git config, written to the repo's `.git/config` by `gitswap pin <name>`. It is never committed, so a cloned repo cannot bring one. A file in the project (`package.json`, `CLAUDE.md`) was rejected for that reason.
+- Git's own scoping applies: `includeIf` pins a folder, and a value in global config pins everything.
+- Order: account of the parent command, then the pin, then the popup. `git clone` and `gh repo clone` ignore the pin.
+- A pin naming an unknown account stops the command.
+- Accepted cost: in a pinned project nothing asks before a script or agent pushes.
 - Store tokens in gitswap's own files. `gh` keeps them.
 
 ## Approaches

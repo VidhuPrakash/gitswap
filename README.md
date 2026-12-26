@@ -4,7 +4,7 @@
 
 # GitSwap
 
-Use a work and a personal GitHub account on one machine. Each time `git` or `gh` needs an account, a popup asks which one. No more switching by hand.
+Use a work and a personal GitHub account on one machine. Each time `git` or `gh` needs an account, a popup asks which one, unless the project is [pinned](#pin-a-project). No more switching by hand.
 
 The pick applies to that command only: SSH key, commit name and email, signing key and `gh` login.
 
@@ -12,6 +12,7 @@ The pick applies to that command only: SSH key, commit name and email, signing k
 - [Requirements](#requirements)
 - [Setup](#setup)
 - [Daily use](#daily-use)
+- [Pin a project](#pin-a-project)
 - [Commands](#commands)
 - [Troubleshooting](#troubleshooting)
 - [Uninstall](#uninstall)
@@ -82,12 +83,41 @@ Use `git` and `gh` as usual. Pick an account in the popup. **Cancel**, or no ans
 
 A commit followed by a push shows two popups.
 
+## Pin a project
+Run these inside the project:
+
+```bash
+gitswap pin work   # always use "work" here
+gitswap pin        # show the pin
+gitswap unpin      # ask again
+```
+
+A pinned project never shows the popup. Each command prints `gitswap: using work (pinned)` instead. The pin is saved in the project's `.git/config`, so it is never committed and a fresh clone starts unpinned. `git clone` and `gh repo clone` always ask.
+
+To pin every project in a folder, add this to `~/.gitconfig`:
+
+```ini
+[includeIf "gitdir:~/work/"]
+	path = ~/.gitconfig-work
+```
+
+and this to `~/.gitconfig-work`:
+
+```ini
+[gitswap]
+	account = work
+```
+
+`gitswap unpin` does not remove a folder pin.
+
 ## Commands
 | Command | Does |
 |---|---|
 | `gitswap add <name>` | Log in and set up an account. Run again to redo it. |
 | `gitswap ls` | List accounts |
 | `gitswap rm <name>` | Remove an account |
+| `gitswap pin [name]` | Pin this project to an account, or show the pin |
+| `gitswap unpin` | Remove this project's pin |
 | `gitswap install` | Put the popup in front of `git` and `gh` |
 | `gitswap doctor` | Check the setup |
 | `gitswap uninstall` | Remove gitswap and keep your accounts |
@@ -98,12 +128,13 @@ To update gitswap, run `python3 gitswap.py install` again from the project folde
 | Problem | Fix |
 |---|---|
 | `gitswap: command not found` | Run `python3 gitswap.py install`, then open a new terminal. |
-| No popup | Run `hash -r`, then `gitswap doctor`. Restart your editor. |
+| No popup | The project may be pinned (`gitswap pin` shows it). Otherwise run `hash -r`, then `gitswap doctor`, and restart your editor. |
+| `pinned to '<name>', which is not an account` | Run `gitswap pin <name>` with a name from `gitswap ls`. |
 | `doctor` shows FAIL for `goes through gitswap` | Put `~/.local/bin` before `/usr/bin` on `PATH`. |
 | `no token for <login>` | Run `gitswap add <name>` again. |
 | `SSH key not found` | Fix `key` in `~/.config/gitswap/profiles.json`, or run `gitswap add <name>` again. |
 | `'<login>' is already the '<name>' account` | Sign the browser out, sign in to the other account, retry. |
-| `no desktop session` | gitswap cannot show a popup over SSH or in cron. Call `/usr/bin/git` there. |
+| `no desktop session` | gitswap cannot show a popup over SSH or in cron. Pin the project, or call `/usr/bin/git` there. |
 
 **If `git` stops working**, remove the two links:
 
@@ -118,12 +149,17 @@ gitswap uninstall
 This keeps `~/.config/gitswap/profiles.json`. Delete that folder to remove the account settings too. SSH keys and `gh` logins are not touched.
 
 ## How it works
-`install` copies `gitswap.py` to `~/.local/bin/gitswap` and links `git` and `gh` to it. When a command needs an account, gitswap shows the popup, sets environment variables for the picked account, then runs the real `git` or `gh`. Your git config files are not changed.
+`install` copies `gitswap.py` to `~/.local/bin/gitswap` and links `git` and `gh` to it. When a command needs an account, gitswap takes the project's pin or shows the popup, sets environment variables for that account, then runs the real `git` or `gh`. Only `gitswap pin` and `gitswap unpin` change a git config file.
 
 Account settings are in `~/.config/gitswap/profiles.json`, readable only by you. It holds logins, key paths, names, emails and signing keys. `gh` keeps the tokens.
 
 ## Limits
 - Programs that call `/usr/bin/git` by full path skip the popup.
+- In a pinned project nothing asks before a script, editor or AI agent pushes.
+- Submodules have their own config, so commands run inside one still ask unless it is pinned too.
+- Other `gh` commands run from a pinned folder use its pin, including `gh -R owner/repo` and `gh repo create`.
+- A `gitswap.account` set in your global git config applies to every project.
+- Commands started by another command keep its account, even in a project pinned to a different one.
 - Hooks and editors opened by git keep the picked account and do not ask again, even later (for example in an editor window left open by `git commit`).
 - A hook on an unlisted command (such as a `post-checkout` hook that runs `git fetch` on `git switch`) runs with your machine's default account, with no popup.
 - A HTTPS GitHub address with a password or token in it, or a GitHub entry in `~/.netrc`, stops the command.
